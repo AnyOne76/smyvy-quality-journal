@@ -29,15 +29,18 @@ import ssl
 import datetime
 import time
 import threading
+import io
+import urllib.parse
 import urllib.request
 import urllib.error
+import dashboard_bi
 from datetime import timezone
 from email.mime.text import MIMEText
 from email.utils import formataddr
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 HOST = os.environ.get("SMYVY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SMYVY_PORT", "8000"))
 DB_PATH = os.path.join(BASE, "smyvy_app.db")
@@ -80,11 +83,10 @@ SYSTEM = {
 MAXTOK = {"chat": 1500, "report": 3500, "alert": 600}
 
 # ---------- почта (уведомления администратору) ----------
-# Корпоративный SMTP-релей (как validationOnTT / documents_conveyer / hr_passport):
-# 10.0.4.70:25 без логина, TLS выкл.
-SMTP_FROM = "smyvy@fmmr.market"
-SMTP_FROM_NAME = "Смывы Мясницкий Ряд"
-SMTP_HOST = "10.0.4.70"
+# Для уведомлений задайте параметры в переменных окружения или .smtp_config.
+SMTP_FROM = ""
+SMTP_FROM_NAME = "Смывы"
+SMTP_HOST = ""
 SMTP_PORT = 25
 SMTP_USE_TLS = False
 
@@ -269,6 +271,13 @@ def init_schema():
     CREATE TABLE IF NOT EXISTS app_meta(
       key TEXT PRIMARY KEY,
       value TEXT);
+    CREATE TABLE IF NOT EXISTS dashboard_layouts(
+      user_id INTEGER PRIMARY KEY, config TEXT NOT NULL, updated_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id));
+    CREATE TABLE IF NOT EXISTS control_rules(
+      workshop TEXT NOT NULL, point TEXT NOT NULL DEFAULT '', interval_days INTEGER NOT NULL,
+      updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+      PRIMARY KEY(workshop, point));
     """)
     con.commit()
     con.close()
@@ -869,6 +878,16 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _xlsx(self, data, filename):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.send_header("Content-Disposition", "attachment; filename=%s" % filename)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _err(self, msg, code=400):
         self._json({"error": msg}, code)
 
@@ -910,7 +929,7 @@ class Handler(SimpleHTTPRequestHandler):
     # --- GET: статика ---
     def do_GET(self):
         p = self.path.split("?")[0]
-        if p in ("/", "/input", "/journal", "/statistics", "/ai", "/users",
+        if p in ("/", "/input", "/journal", "/statistics", "/dashboard", "/ai", "/users",
                  "/vvod", "/zhurnal", "/statistika", "/ii", "/polzovateli"):
             qs = ("?" + self.path.split("?", 1)[1]) if "?" in self.path else ""
             self.path = "/smyvy.html" + qs
@@ -933,6 +952,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self._list_deleted_probes()
         if p == "/api/journal":
             return self._get_shared_journal()
+        if p == "/api/dashboard/layout":
+            return self._dashboard_layout()
+        if p == "/api/dashboard/rules":
+            return self._dashboard_rules()
+        if p == "/api/dashboard/export":
+            return self._dashboard_export()
         if p == "/smyvy.html":
             return self._send_app_html()
         return super().do_GET()
@@ -984,7 +1009,111 @@ class Handler(SimpleHTTPRequestHandler):
             return self._log_deleted_probe()
         if p == "/api/backup":
             return self._save_journal_backup()
+        if p == "/api/dashboard/layout":
+            return self._save_dashboard_layout()
+        if p == "/api/dashboard/rules":
+            return self._save_dashboard_rule()
         return self._err("не найдено", 404)
+
+    def _dashboard_user(self):
+        u = self._user()
+        return u if u and u["role"] != "pending" else None
+
+    def _dashboard_layout(self):
+        u = self._dashboard_user()
+        if not u:
+            return self._err("нужен вход", 401)
+        con = db()
+        row = con.execute("SELECT config FROM dashboard_layouts WHERE user_id=?", (u["id"],)).fetchone()
+        con.close()
+        return self._json({"layout": json.loads(row["config"]) if row else None})
+
+    def _save_dashboard_layout(self):
+        u = self._dashboard_user()
+        if not u:
+            return self._err("нужен вход", 401)
+        b = self._body()
+        allowed = {"risk", "queue", "issues", "schedule"}
+        order = b.get("order") if isinstance(b, dict) else None
+        hidden = b.get("hidden") if isinstance(b, dict) else None
+        widgets = b.get("widgets", []) if isinstance(b, dict) else None
+        if not isinstance(widgets, list) or len(widgets) > 8:
+            return self._err("неверный макет")
+        widget_ids = set()
+        for w in widgets:
+            if (not isinstance(w, dict) or not isinstance(w.get("id"), str) or not re.fullmatch(r"custom_[a-z0-9]+", w["id"])
+                    or w["id"] in widget_ids or not isinstance(w.get("title"), str) or not 1 <= len(w["title"].strip()) <= 60
+                    or w.get("metric") not in ("bad", "total", "elev", "missing")
+                    or w.get("group") not in ("ceh", "point", "indicator", "master", "month")
+                    or w.get("view") not in ("bars", "table", "number") or type(w.get("width")) is not int or w["width"] not in (1, 2)):
+                return self._err("неверный блок")
+            widget_ids.add(w["id"])
+        allowed |= widget_ids
+        if (not isinstance(order, list) or len(order) != len(allowed) or any(type(x) is not str for x in order)
+                or set(order) != allowed or not isinstance(hidden, list) or len(hidden) >= len(allowed)
+                or any(type(x) is not str for x in hidden) or len(set(hidden)) != len(hidden)
+                or any(x not in allowed for x in hidden)):
+            return self._err("неверный макет")
+        config = {"version": 2, "order": order, "hidden": hidden, "widgets": widgets}
+        con = db()
+        con.execute("INSERT INTO dashboard_layouts(user_id,config,updated_at) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET config=excluded.config,updated_at=excluded.updated_at",
+                    (u["id"], json.dumps(config, ensure_ascii=False), now()))
+        con.commit()
+        con.close()
+        return self._json({"layout": config})
+
+    def _dashboard_rules(self):
+        if not self._dashboard_user():
+            return self._err("нужен вход", 401)
+        con = db()
+        rows = [dict(r) for r in con.execute("SELECT workshop,point,interval_days FROM control_rules ORDER BY workshop,point")]
+        con.close()
+        return self._json({"rules": rows})
+
+    def _save_dashboard_rule(self):
+        u = self._dashboard_user()
+        if not u or u["role"] not in ("quality", "admin"):
+            return self._err("нужны права службы качества", 403)
+        b = self._body()
+        if not isinstance(b, dict):
+            return self._err("неверный запрос")
+        workshop = str(b.get("workshop") or "").strip()
+        point = str(b.get("point") or "").strip()
+        days = b.get("interval_days")
+        if not workshop or len(workshop) > 160 or len(point) > 250 or (days is not None and (type(days) is not int or not 1 <= days <= 365)):
+            return self._err("неверное правило контроля")
+        con = db()
+        if days is None:
+            con.execute("DELETE FROM control_rules WHERE workshop=? AND point=?", (workshop, point))
+        else:
+            con.execute("INSERT INTO control_rules(workshop,point,interval_days,updated_by,updated_at) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(workshop,point) DO UPDATE SET interval_days=excluded.interval_days,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+                        (workshop, point, days, u["login"], now()))
+        con.commit()
+        con.close()
+        return self._dashboard_rules()
+
+    def _dashboard_export(self):
+        u = self._dashboard_user()
+        if not u:
+            return self._err("нужен вход", 401)
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        period = qs.get("period", ["all"])[0]
+        ceh = qs.get("ceh", [""])[0]
+        if period not in ("all", "90", "365") or len(ceh) > 160:
+            return self._err("неверный фильтр")
+        con = db()
+        row = con.execute("SELECT config FROM dashboard_layouts WHERE user_id=?", (u["id"],)).fetchone()
+        layout = json.loads(row["config"]) if row else {"hidden": []}
+        rules = [dict(r) for r in con.execute("SELECT workshop,point,interval_days FROM control_rules")]
+        con.close()
+        with open(os.path.join(BASE, "smyvy.html"), encoding="utf-8") as file:
+            match = re.search(r"const HIST = (\{.*?\});\s*const REF", file.read(), re.S)
+        hist = json.loads(match.group(1)) if match else {}
+        data = dashboard_bi.build_report(_journal_snapshot()["entries"], hist.get("cehs", []),
+                                         hist.get("inds", []), {"period": period, "ceh": ceh}, layout, rules)
+        return self._xlsx(data, "smyvy-dashboard.xlsx")
 
     def _save_journal_backup(self):
         u = self._user()

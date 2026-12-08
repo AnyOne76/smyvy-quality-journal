@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Обновляет встроенную историю в smyvy.html из Excel-журнала.
+Импортирует историю из локального Excel-журнала в локальную базу SQLite.
+Исходные пробы не встраиваются в HTML и не попадают в Git.
 
 Использование:
     python refresh_embedded_history.py
@@ -116,33 +117,6 @@ def build_payload(df: pd.DataFrame, cehs: list[str]) -> tuple[dict, dict]:
     return hist, ref
 
 
-def replace_block(html: str, hist: dict, ref: dict) -> str:
-    hist_json = json.dumps(hist, ensure_ascii=False, separators=(",", ":"))
-    ref_json = json.dumps(ref, ensure_ascii=False, separators=(",", ":"))
-
-    html, n1 = re.subn(
-        r"const HIST = .*?;\s*const REF = ",
-        f"const HIST = {hist_json};\nconst REF = ",
-        html,
-        count=1,
-        flags=re.S,
-    )
-    if n1 != 1:
-        raise RuntimeError("Не удалось найти блок HIST в smyvy.html")
-
-    html, n2 = re.subn(
-        r"const REF = .*?;\s*const IND = HIST\.inds;",
-        f"const REF = {ref_json};\nconst IND = HIST.inds;",
-        html,
-        count=1,
-        flags=re.S,
-    )
-    if n2 != 1:
-        raise RuntimeError("Не удалось найти блок REF в smyvy.html")
-
-    return html
-
-
 def hist_probe_id(entry: dict) -> str:
     raw = "%s|%s|%s" % (entry.get("d") or "", entry.get("c"), entry.get("p") or "")
     return "h" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
@@ -188,10 +162,6 @@ def main() -> None:
     found = journal_sheet_titles(str(src))
     cehs = ordered_cehs(existing_cehs(html), found)
     hist, ref = build_payload(df, cehs)
-
-    html = HTML_PATH.read_text(encoding="utf-8")
-    updated = replace_block(html, hist, ref)
-    HTML_PATH.write_text(updated, encoding="utf-8")
     upsert_hist_probes(hist["probes"])
 
     probe_count = df.groupby(["цех", "дата", "точка"]).ngroups
@@ -199,7 +169,6 @@ def main() -> None:
     print(f"Цехов: {len(hist['cehs'])}")
     print(f"Точек: {sum(len(v) for v in ref['points'].values())}")
     print(f"Проб: {probe_count}")
-    print("smyvy.html обновлён")
     print("База обновлена")
 
 
