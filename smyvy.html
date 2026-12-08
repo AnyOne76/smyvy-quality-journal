@@ -771,6 +771,81 @@
   .uact{background:none;border:1px solid var(--hairline);border-radius:7px;padding:4px 9px;font-size:12px;cursor:pointer;color:var(--ink-2);}
   .uact:hover{border-color:var(--accent);color:var(--accent);}
   .uact.del:hover{border-color:var(--critical);color:var(--critical);}
+  #v-input, #v-journal {
+    --control-edge: color-mix(in srgb, var(--accent) 18%, var(--grid));
+    --control-fill: color-mix(in srgb, var(--accent) 3%, var(--surface));
+    --forest: linear-gradient(110deg, #173b40, #156458);
+  }
+  :is(#v-input, #v-journal) h1 {
+    color: color-mix(in srgb, var(--ink) 82%, var(--accent));
+  }
+  #v-input > .card, #v-journal > .tbl-wrap {
+    border-color: var(--control-edge);
+    box-shadow: inset 0 2px var(--accent), var(--shadow);
+  }
+  #v-input .lbl { color: var(--ink-2); }
+  #v-input .field :is(input, select), #v-journal .search {
+    background: var(--control-fill);
+    border-color: var(--control-edge);
+  }
+  #v-input .field :is(input, select):focus, #v-journal .search:focus {
+    background: var(--surface);
+    outline-color: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  #v-input .addmini, #v-journal .cehchip.on {
+    background: var(--accent-soft);
+    border-color: var(--control-edge);
+    color: color-mix(in srgb, var(--ink) 50%, var(--accent));
+  }
+  #v-input .addmini:hover, #v-journal .cehchip.on:hover { border-color: var(--accent); }
+  #v-input .primary, #v-journal .stchip.on {
+    background: var(--forest);
+    color: #fff;
+    box-shadow: 0 2px 6px rgba(11, 48, 47, .16);
+  }
+  #v-input .primary:hover { background: #165953; }
+  #v-journal .tbl-wrap th {
+    background: #183c40;
+    color: #e4f3ef;
+    border-bottom-color: #31605e;
+  }
+  #v-journal tbody tr:not(.picked,.row-bad,.row-warn,.row-new,.pending-row):hover td {
+    background: var(--control-fill);
+  }
+  #v-input > .card {
+    background: linear-gradient(115deg, #17363c, #184d4b 70%, #206057);
+    border-color: #32605d;
+    box-shadow: inset 0 2px #8ac8b4, 0 8px 26px rgb(11 48 47 / 14%);
+  }
+  #v-input .lbl { color: #e0efec; }
+  #v-input .lbl .req { color: #ffc2af; }
+  #v-input #reset-btn { color: #d3eee7; }
+  #v-input .actions .primary {
+    color: #133a33;
+    background: #d7eecb;
+  }
+  #v-input .actions .primary:hover { background: #eff8e9; }
+  #v-journal > .statusbar {
+    background: linear-gradient(105deg, #17363c, #205d55);
+    border-radius: 10px;
+    box-shadow: 0 4px 12px rgb(11 48 47 / 12%);
+  }
+  #v-journal .stchip {
+    background: transparent;
+    color: #e4f2ee;
+    border-color: transparent;
+  }
+  #v-journal .stchip .num { color: #fff; background: #395c5a; }
+  #v-journal .stchip:hover { border-color: #88b9ab; }
+  #v-journal .stchip.on { color: #153a34; background: #d7eecb; }
+  #v-journal .stchip.on .num { color: #fff; background: #28564e; }
+  #v-journal .cehchip.on { color: #fff; background: #20685e; }
+  #v-journal tr:not(.picked,.row-bad,.row-warn,.row-new,.pending-row):nth-child(even) {
+    background: var(--control-fill);
+  }
+  #v-journal tr.row-bad td.j-point { color: color-mix(in srgb, var(--critical) 72%, var(--ink)); }
+  #v-journal .j-point { font-weight: 650; }
 </style>
 
 <script>
